@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>음성 비즈니스 메일 자동화</title>
+  <style>
+    body { font-family: "Malgun Gothic", sans-serif; max-width: 860px; margin: 40px auto; padding: 0 16px; color: #222; }
+    h1 { font-size: 22px; }
+    fieldset { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+    label { display: block; margin: 8px 0 4px; font-weight: bold; }
+    input, select { width: 100%; padding: 8px; box-sizing: border-box; }
+    button { margin-top: 12px; padding: 8px 16px; cursor: pointer; }
+    pre { background: #f6f6f6; padding: 12px; border-radius: 6px; white-space: pre-wrap; }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }
+    .status { font-weight: bold; color: #0a7; }
+    .error { color: #c00; }
+  </style>
+</head>
+<body>
+  <h1>음성 비즈니스 메일 자동화 에이전트</h1>
+
+  <fieldset>
+    <label for="sample">샘플 음성</label>
+    <select id="sample">
+      <option value="">-- 직접 입력 --</option>
+      {% for path in samples %}
+      <option value="{{ path }}">{{ path }}</option>
+      {% endfor %}
+    </select>
+
+    <label for="audio_path">음성 파일 경로</label>
+    <input id="audio_path" placeholder="samples/test_memo.wav">
+
+    <label for="thread_id">Thread ID</label>
+    <input id="thread_id">
+
+    <button id="process-btn">메일 처리 실행</button>
+    <button id="history-btn">이력 조회</button>
+  </fieldset>
+
+  <div id="output"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const output = $("output");
+
+    $("thread_id").value = "thread-" + Date.now();
+    $("sample").addEventListener("change", (e) => { $("audio_path").value = e.target.value; });
+
+    const escape = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+    async function callApi(url, options) {
+      const res = await fetch(url, options);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || res.statusText);
+      return data;
+    }
+
+    function renderMail(state) {
+      return `
+        <p class="status">${escape(state.send_status)}</p>
+        <p><b>To:</b> ${escape(state.recipient_name)} &lt;${escape(state.recipient_email)}&gt;</p>
+        <p><b>품질 점수:</b> ${escape(state.quality_score)}점 / <b>보완 횟수:</b> ${escape(state.iteration_count)}회</p>
+        <p><b>제목:</b> ${escape(state.subject)}</p>
+        <pre>${escape(state.body)}</pre>
+        <p><b>검수 피드백:</b> ${escape(state.feedback)}</p>
+        <p><b>전사 원문:</b></p>
+        <pre>${escape(state.transcript)}</pre>`;
+    }
+
+    $("process-btn").addEventListener("click", async () => {
+      output.innerHTML = "<p>처리 중... (음성 분석과 품질 검수에 수십 초 걸릴 수 있습니다)</p>";
+      try {
+        const data = await callApi("/v1/voice-mail/process", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ audio_path: $("audio_path").value, thread_id: $("thread_id").value }),
+        });
+        output.innerHTML = "<h2>처리 결과</h2>" + renderMail(data.result);
+      } catch (e) {
+        output.innerHTML = `<p class="error">에러: ${escape(e.message)}</p>`;
+      }
+    });
+
+    $("history-btn").addEventListener("click", async () => {
+      output.innerHTML = "<p>조회 중...</p>";
+      try {
+        const data = await callApi(`/v1/voice-mail/${encodeURIComponent($("thread_id").value)}/history`);
+        const rows = data.history.map((h) => `
+          <tr>
+            <td>${escape(h.step)}</td>
+            <td>${escape(h.next.join(", ") || "END")}</td>
+            <td>${escape(h.quality_score)}</td>
+            <td>${escape(h.iteration_count)}</td>
+            <td>${escape(h.subject)}</td>
+            <td>${escape(h.created_at)}</td>
+          </tr>`).join("");
+        output.innerHTML = `
+          <h2>최종 상태</h2>${renderMail(data.final_state)}
+          <h2>실행 이력 (${data.history.length}개 체크포인트)</h2>
+          <table>
+            <tr><th>step</th><th>다음 노드</th><th>점수</th><th>보완</th><th>제목</th><th>시각</th></tr>
+            ${rows}
+          </table>`;
+      } catch (e) {
+        output.innerHTML = `<p class="error">에러: ${escape(e.message)}</p>`;
+      }
+    });
+  </script>
+</body>
+</html>
